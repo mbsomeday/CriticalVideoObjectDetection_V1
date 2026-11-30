@@ -69,7 +69,7 @@ The project evaluates detection performance using both conventional vision metri
 
 #### A. Vision Metrics
 
-- AP@0.5, AP@0.75, and AP@0.5:0.95
+- AP@0.5
 - Precision, Recall, and F1 score
 - Average Recall (AR)
 
@@ -104,29 +104,27 @@ Let:
 
 - `v` be the ego-vehicle speed in **m/s**;
 - `d` be the pedestrian's distance in front of the ego vehicle, in **m**;
-- `a_max = 8 m/s²` be the assumed magnitude of maximum braking deceleration;
+- `a_max = 7 m/s²` be the assumed magnitude of maximum braking deceleration;
 - `d_brake` be the stopping distance under maximum deceleration;
 - `d_alert` be the distance traveled during a **2 s** alert interval.
 
 The current boundaries are:
 
 ```text
-d_brake   = v² / (2 × a_max)
-d_alert   = 2 × v
-d_danger  = d_brake + d_alert
-d_warning = d_brake + 5 × v
+d_brake =d_danger = v² / (2 × a_max)
+d_warning  = d_brake + 7 × v
+
 ```
 
 ![Safety Zones](Zones.png)
 
 All formulas require `v` in m/s; convert from km/h by dividing by 3.6. These distances omit additional perception/actuation delay and safety margins in the current setup.
 
-| Zone | Distance condition | Interpretation |
-|------|--------------------|----------------|
-| **Danger — stopping no longer feasible under the assumed braking model** | `0 < d ≤ d_brake` | A collision cannot be avoided by initiating maximum braking at this point under the stated assumptions. |
-| **Danger — braking still possible** | `d_brake < d ≤ d_danger` | Up to approximately 2 s of extra distance at the current speed beyond the braking distance is available for warning/intervention. |
-| **Warning** | `d_danger < d ≤ d_warning` | The pedestrian is relevant; detection should occur before the danger zone is reached. |
-| **Safe** | `d > d_warning` | The pedestrian is outside the current safety-relevant distance range. |
+| Zone                                                                          | Distance condition | Interpretation |
+|-------------------------------------------------------------------------------|--------------------|----------------|
+| **Danger zone — stopping no longer feasible under the assumed braking model** | `0 < d ≤ d_brake` | A collision cannot be avoided by initiating maximum braking at this point under the stated assumptions. |
+| **Warning zone**                                                              | `d_danger < d ≤ d_warning` | The pedestrian is relevant; detection should occur before the danger zone is reached. |
+| **Safe zone**                                                                 | `d > d_warning` | The pedestrian is outside the current safety-relevant distance range. |
 
 The region ahead of the ego vehicle is divided into three zones according to stopping-distance-based boundaries.
 
@@ -145,11 +143,15 @@ Types 2 and 3 are the principal subjects of the safety-oriented evaluation. An o
 
 **Distance boundaries by ego-vehicle speed:**
 
-| Speed | Danger: `0 < d ≤ d_brake` | Danger: `d_brake < d ≤ d_danger` | Warning: `d_danger < d ≤ d_warning` | Safe: `d > d_warning` |
-|-------|--------------------------|--------------------------------|--------------------------------------|-----------------------|
-| **20 km/h** | 0–1.93 m | 1.93–13.04 m | 13.04–29.71 m | > 29.71 m |
-| **40 km/h** | 0–7.72 m | 7.72–29.94 m | 29.94–63.27 m | > 63.27 m |
-| **60 km/h** | 0–17.36 m | 17.36–50.69 m | 50.69–100.69 m | > 100.69 m |
+[//]: # (| Speed | Danger: `0 < d ≤ d_brake` | Danger: `d_brake < d ≤ d_danger` | Warning: `d_danger < d ≤ d_warning` | Safe: `d > d_warning` |)
+
+[//]: # (|-------|--------------------------|--------------------------------|--------------------------------------|-----------------------|)
+
+[//]: # (| **20 km/h** | 0–1.93 m | 1.93–13.04 m | 13.04–29.71 m | > 29.71 m |)
+
+[//]: # (| **40 km/h** | 0–7.72 m | 7.72–29.94 m | 29.94–63.27 m | > 63.27 m |)
+
+[//]: # (| **60 km/h** | 0–17.36 m | 17.36–50.69 m | 50.69–100.69 m | > 100.69 m |)
 
 The danger zone is **not synonymous with unavoidable collision**: only its inner subregion (`d ≤ d_brake`) is described as non-stoppable under these assumptions. A pedestrian anywhere in the danger zone receives **Label 3**; a pedestrian in the warning zone receives **Label 2**.
 
@@ -157,9 +159,9 @@ The danger zone is **not synonymous with unavoidable collision**: only its inner
 
 The working values for this experiment are:
 
-| Parameter | Value | Role |
-|-----------|-------|------|
-| Maximum braking deceleration (`a_max`) | **8 m/s²** | Used to calculate `d_brake` and both zone boundaries above. |
+| Parameter | Value      | Role |
+|-----------|------------|------|
+| Maximum braking deceleration (`a_max`) | **7 m/s²** | Used to calculate `d_brake` and both zone boundaries above. |
 | Comfort braking deceleration | **3 m/s²** | Recorded as a separate assumption; **not** used for the current zone-boundary table. |
 
 The boundary table assumes constant ego speed before braking and constant maximum deceleration during braking. Other road conditions may yield different effective decelerations and therefore different boundaries; the current table should not be treated as universal stopping-distance limits.
