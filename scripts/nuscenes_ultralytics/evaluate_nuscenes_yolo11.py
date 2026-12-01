@@ -1,26 +1,13 @@
-"""Run nuImages-pretrained MMDetection pedestrian models on nuScenes CAM_FRONT.
+"""Run OpenEMMA's nuImages-pretrained YOLO11n on nuScenes CAM_FRONT.
 
-Saves ONLY per-frame predicted bounding boxes and confidence scores. Ground truth
-and all metrics are handled separately by formate_res_updated.py.
-
-Requires the same local MMDetection 3.x model config files as the prior script.
+Exports the same per-scene prediction JSON as evaluate_nuscenes_all.py.
+Only 2D detection is used; no OpenEMMA 3D or tracking modules are required.
 """
 from __future__ import annotations
 
 import argparse
 import json
 from pathlib import Path
-
-NUIM_CLASSES = (
-    'car', 'truck', 'trailer', 'bus', 'construction_vehicle',
-    'bicycle', 'motorcycle', 'pedestrian', 'traffic_cone', 'barrier',
-)
-
-MODEL_CONFIGS = {
-    'maskrcnn': 'mask_rcnn_r50_nuimages_mmdet3.py',
-    'cascade': 'cascade_mask_rcnn_r50_nuimages_mmdet3.py',
-    'htc': 'htc_r50_nuimages_mmdet3.py',
-}
 
 
 def scene_samples(nusc, name):
@@ -39,11 +26,8 @@ def scene_samples(nusc, name):
 def run(args):
     import torch
     from nuscenes.nuscenes import NuScenes
-    from mmdet.apis import init_detector, inference_detector
+    from ultralytics import YOLO
 
-    config = args.config or Path(__file__).with_name(MODEL_CONFIGS[args.model])
-    if not config.is_file():
-        raise FileNotFoundError(f'Model config not found: {config}')
     if not args.checkpoint.is_file():
         raise FileNotFoundError(f'Checkpoint not found: {args.checkpoint}')
 
@@ -51,29 +35,30 @@ def run(args):
     if device.startswith('cuda') and not torch.cuda.is_available():
         raise RuntimeError('CUDA is unavailable; use --device cpu')
 
+    model = YOLO(str(args.checkpoint))
+    if model.task != 'detect':
+        raise ValueError(f'Expected a 2D detection model, got {model.task!r}')
+    print(f'Model classes: {model.names}')
+    names = model.names if isinstance(model.names, dict) else dict(enumerate(model.names))
+    pedestrian_ids = [int(i) for i, name in names.items()
+                      if str(name).strip().lower() == 'pedestrian']
+    if not pedestrian_ids:
+        pedestrian_ids = [int(i) for i, name in names.items()
+                          if str(name).strip().lower() == 'person']
+    if len(pedestrian_ids) != 1:
+        raise ValueError(f'Cannot identify a unique pedestrian class: {names}')
+    pedestrian_id = pedestrian_ids[0]
+    print(f'Pedestrian class ID: {pedestrian_id} ({names[pedestrian_id]})')
+    print(f'Device: {device}; imgsz={args.imgsz}; NMS IoU={args.nms_iou}; max_det={args.max_det}')
+
     nusc = NuScenes(version=args.version, dataroot=str(args.data_root), verbose=False)
     scene_names = ([s['name'] for s in nusc.scene]
                    if args.scene.lower() == 'all' else [args.scene])
     if not scene_names:
         raise ValueError('No scenes found in the requested dataset')
-    model = init_detector(str(config), str(args.checkpoint), device=device, palette='random')
-    model.dataset_meta['classes'] = NUIM_CLASSES
-    bbox_heads = model.roi_head.bbox_head
-    if not isinstance(bbox_heads, (list, tuple, torch.nn.ModuleList)):
-        bbox_heads = [bbox_heads]
-    for i, head in enumerate(bbox_heads):
-        if head.fc_cls.out_features - 1 != len(NUIM_CLASSES):
-            raise RuntimeError(f'BBox head {i} is not a 10-class nuImages head')
-    if args.model != 'maskrcnn' and len(bbox_heads) != 3:
-        raise RuntimeError(f'{args.model}: expected 3 cascade stages')
 
-    # Ensure the model does not discard candidates above the requested export
-    # threshold internally. This still respects model NMS and max_per_img.
-    test_cfg = getattr(model.roi_head, 'test_cfg', None)
-    if test_cfg is not None:
-        test_cfg['score_thr'] = args.score_thr
-
-    pedestrian_id = NUIM_CLASSES.index('pedestrian')
+    # Keep all classes through NMS and max_det, then export pedestrian only,
+    # matching the original MMDetection script's all-class detection budget.
     saved_files = []
 
     for scene_name in scene_names:
@@ -86,6 +71,8 @@ def run(args):
             out_path = out_dir / f'{args.model}_{scene_name}.json'
         else:
             out_path = args.output or Path(f'{args.model}_{scene_name}.json')
+            if out_path.suffix.lower() != '.json':
+                raise ValueError('For one scene, --output must be a .json filepath')
         out_path.parent.mkdir(parents=True, exist_ok=True)
         frames = []
 
@@ -95,14 +82,18 @@ def run(args):
             if not img_path.is_file():
                 raise FileNotFoundError(f'CAM_FRONT image missing: {img_path}')
 
-            result = inference_detector(model, str(img_path))
-            instances = result.pred_instances.cpu().numpy()
+            result = model.predict(
+                source=str(img_path), device=device, conf=args.score_thr,
+                imgsz=args.imgsz, iou=args.nms_iou, max_det=args.max_det,
+                verbose=False, save=False, agnostic_nms=False,
+            )[0]
+            boxes = result.boxes.cpu()
             detections = []
-            for label, score, bbox in zip(instances.labels, instances.scores, instances.bboxes):
+            for label, score, bbox in zip(boxes.cls.tolist(), boxes.conf.tolist(), boxes.xyxy.tolist()):
                 if int(label) != pedestrian_id or float(score) < args.score_thr:
                     continue
                 detections.append({
-                    'bbox': [float(v) for v in bbox.tolist()],
+                    'bbox': [float(v) for v in bbox],
                     'score': float(score),
                     'category': 'pedestrian',
                 })
@@ -139,24 +130,26 @@ def run(args):
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--data-root', type=Path,
-                        default=Path(r'E:\Linux-ubuntu\datasets\nuscenes_mini'))
-    parser.add_argument('--version', default='v1.0-mini')
-    parser.add_argument('--scene', default='scene-0061',
+    parser.add_argument('--data-root', type=Path, required=True)
+    parser.add_argument('--version', default='v1.0-trainval')
+    parser.add_argument('--scene', default='all',
                         help="Scene name or 'all' for every scene")
-    parser.add_argument('--model', choices=list(MODEL_CONFIGS), default='htc')
-    parser.add_argument('--config', type=Path, default=r'htc_r50_nuimages_mmdet3.py',
-                        help='Optional MMDetection 3.x config; defaults by --model')
-    parser.add_argument('--checkpoint', type=Path, default=r'D:\my_phd\on_git\a_Work2\data_and_results\pretrained_weights/htc_r50_fpn_coco-20e_1x_nuim_20201010_070203-0b53a65e.pth')
+    parser.add_argument('--model', default='yolo11n', help='Output model name/prefix')
+    parser.add_argument('--checkpoint', type=Path, default=Path('yolo11n_nuimages.pt'))
     parser.add_argument('--device', default='auto')
     parser.add_argument('--score-thr', type=float, default=0.001,
                         help='Export threshold; use a low threshold for AP')
-    parser.add_argument('--output', type=Path, default=Path(r'D:\my_phd\on_git\a_Work2\CriticalVideoObjectDetection_V1\scripts\nuimages_model_compare\htc'),
+    parser.add_argument('--imgsz', type=int, default=640, help='YOLO inference image size')
+    parser.add_argument('--nms-iou', type=float, default=0.5)
+    parser.add_argument('--max-det', type=int, default=100, help='All-class detections per image')
+    parser.add_argument('--output', type=Path,
                         help='JSON filepath for one scene; output directory when --scene all')
     parser.add_argument('--save-vis', action='store_true')
     args = parser.parse_args()
-    if not 0 <= args.score_thr <= 1:
-        parser.error('--score-thr must be between 0 and 1')
+    if not 0 < args.score_thr <= 1:
+        parser.error('--score-thr must be greater than 0 and at most 1')
+    if not 0 <= args.nms_iou <= 1 or args.imgsz <= 0 or args.max_det <= 0:
+        parser.error('Invalid --nms-iou, --imgsz or --max-det')
     return args
 
 
