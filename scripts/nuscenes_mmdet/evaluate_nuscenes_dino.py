@@ -73,7 +73,12 @@ def build_model(args):
 
     classes = tuple(model.dataset_meta.get('classes', ()))
     expected = tuple(get_classes('coco'))
-    if classes != expected or model.bbox_head.num_classes != len(expected):
+    # COCO metadata uses spaces, while get_classes('coco') may use underscores.
+    def normalize(name):
+        return name.lower().replace('_', ' ').strip()
+
+    if (tuple(map(normalize, classes)) != tuple(map(normalize, expected))
+            or model.bbox_head.num_classes != len(expected)):
         raise RuntimeError('Expected the official 80-class COCO checkpoint; '
                            f'got classes={classes}, head={model.bbox_head.num_classes}')
     pedestrian_id = classes.index('person')
