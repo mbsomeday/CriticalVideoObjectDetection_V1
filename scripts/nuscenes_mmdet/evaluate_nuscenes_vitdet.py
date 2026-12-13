@@ -71,12 +71,33 @@ def build_model(args):
     model = init_detector(cfg, str(args.checkpoint.resolve()), device=device, palette='random')
     pipeline = Compose(pipeline_cfg)
 
+    # classes = tuple(model.dataset_meta.get('classes', ()))
+    # expected = tuple(get_classes('coco'))
+    # if classes != expected or model.roi_head.bbox_head.num_classes != len(expected):
+    #     raise RuntimeError('Expected the official 80-class COCO ViTDet checkpoint; '
+    #                        f'got classes={classes}, head={model.roi_head.bbox_head.num_classes}')
+    # pedestrian_id = classes.index('person')
+
     classes = tuple(model.dataset_meta.get('classes', ()))
     expected = tuple(get_classes('coco'))
-    if classes != expected or model.roi_head.bbox_head.num_classes != len(expected):
-        raise RuntimeError('Expected the official 80-class COCO ViTDet checkpoint; '
-                           f'got classes={classes}, head={model.roi_head.bbox_head.num_classes}')
-    pedestrian_id = classes.index('person')
+
+    def normalize_classes(names):
+        return tuple(
+            name.strip().lower().replace('_', ' ')
+            for name in names
+        )
+
+    if (
+            normalize_classes(classes) != normalize_classes(expected)
+            or model.roi_head.bbox_head.num_classes != len(expected)
+    ):
+        raise RuntimeError(
+            'COCO class mismatch: '
+            f'classes={classes}, '
+            f'head={model.roi_head.bbox_head.num_classes}'
+        )
+
+    pedestrian_id = normalize_classes(classes).index('person')
 
     print(f'Config: {config}')
     print(f'Checkpoint: {args.checkpoint.resolve()}')
